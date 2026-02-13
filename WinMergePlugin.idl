@@ -1,0 +1,41 @@
+import "oaidl.idl";
+import "ocidl.idl";
+
+[
+	object,
+	uuid(8A36D9E1-0C6B-4B90-8E17-00A7D6F34911),
+	dual,
+	helpstring("IWinMergeScript Interface"),
+	pointer_default(unique)
+]
+interface IWinMergeScript : IDispatch
+{
+	[propget, id(1)] HRESULT PluginEvent([out, retval] BSTR *pVal);
+	[propget, id(2)] HRESULT PluginDescription([out, retval] BSTR *pVal);
+	[propget, id(3)] HRESULT PluginFileFilters([out, retval] BSTR *pVal);
+	[propget, id(4)] HRESULT PluginIsAutomatic([out, retval] VARIANT_BOOL *pVal);
+	[propget, id(5)] HRESULT PluginExtendedProperties([out, retval] BSTR *pVal);
+	[id(6)] HRESULT UnpackFile([in] BSTR fileSrc, [in] BSTR fileDst, VARIANT_BOOL * pbChanged, INT * pSubcode, [out, retval] VARIANT_BOOL * pbSuccess);
+	[id(7)] HRESULT PackFile([in] BSTR fileSrc, [in] BSTR fileDst, VARIANT_BOOL * pbChanged, INT pSubcode, [out, retval] VARIANT_BOOL * pbSuccess);
+	[id(8)] HRESULT ShowSettingsDialog([out, retval] VARIANT_BOOL * pbHandled);
+};
+
+[
+	uuid(CB7CA6AC-9024-4456-B846-EC673B554D68),
+	version(1.0),
+	helpstring("WinMerge Rust Plugin Template Type Library")
+]
+library WinMergeRustPluginTemplateLib
+{
+	importlib("stdole32.tlb");
+	importlib("stdole2.tlb");
+
+	[
+		uuid(BF01A9DA-43EF-4D89-BC4D-BD6A9EC1B205),
+		helpstring("WinMergeScript Class")
+	]
+	coclass WinMergeScript
+	{
+		[default] interface IWinMergeScript;
+	};
+};

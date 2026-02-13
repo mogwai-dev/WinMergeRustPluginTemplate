@@ -1,0 +1,50 @@
+name: build-x64-template
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build x64 release
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Prepare artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/winmerge_rust_plugin_template.dll dist/WinMergeRustPluginTemplate.dll
+          Compress-Archive -Path dist/WinMergeRustPluginTemplate.dll -DestinationPath dist/WinMergeRustPluginTemplate-x64.zip -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinMergeRustPluginTemplate-x64
+          path: |
+            dist/WinMergeRustPluginTemplate.dll
+            dist/WinMergeRustPluginTemplate-x64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/WinMergeRustPluginTemplate-x64.zip
+            dist/WinMergeRustPluginTemplate.dll
+          generate_release_notes: true

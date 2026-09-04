@@ -177,6 +177,8 @@ fn run_midl(idl_path: &Path, out_dir: &Path) -> PathBuf {
 
     let status = midl_cmd
         .arg(idl_path)
+        .arg("/out")
+        .arg(out_dir)
         .arg("/tlb")
         .arg(&tlb_path)
         .arg("/nologo")
@@ -197,6 +199,33 @@ fn write_rc(tlb_path: &Path, out_dir: &Path) -> PathBuf {
     rc_path
 }
 
+fn write_com_ids(idl_source: &str, out_dir: &Path) {
+    let mut remaining = idl_source;
+    let mut uuids = Vec::new();
+
+    while let Some(start) = remaining.find("uuid(") {
+        let value = &remaining[start + "uuid(".len()..];
+        let end = value.find(')').expect("unterminated uuid in WinMergePlugin.idl");
+        let compact = value[..end].trim().replace('-', "").to_ascii_lowercase();
+        if compact.len() != 32 || !compact.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            panic!("invalid uuid in WinMergePlugin.idl: {}", &value[..end]);
+        }
+        uuids.push(compact);
+        remaining = &value[end + 1..];
+    }
+
+    if uuids.len() != 3 {
+        panic!("expected interface, type library, and coclass UUIDs in WinMergePlugin.idl");
+    }
+
+    let rust_source = format!(
+        "const IID_IWINMERGESCRIPT: GUID = GUID::from_u128(0x{});\n\
+         const CLSID_WINMERGESCRIPT: GUID = GUID::from_u128(0x{});\n",
+        uuids[0], uuids[2]
+    );
+    fs::write(out_dir.join("com_ids.rs"), rust_source).expect("failed to write COM IDs");
+}
+
 fn main() {
     ensure_x64_target();
 
@@ -206,6 +235,8 @@ fn main() {
 
     println!("cargo:rerun-if-changed={}", idl_path.display());
 
+    let idl_source = fs::read_to_string(&idl_path).expect("failed to read WinMergePlugin.idl");
+    write_com_ids(&idl_source, &out_dir);
     let tlb_path = run_midl(&idl_path, &out_dir);
     let rc_path = write_rc(&tlb_path, &out_dir);
 

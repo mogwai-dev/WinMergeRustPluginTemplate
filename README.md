@@ -25,25 +25,35 @@ cargo build --release --target x86_64-pc-windows-msvc
 
 ## Customize for your plugin
 
-1. Replace GUIDs in WinMergePlugin.idl:
-   - Interface UUID
-   - Type library UUID
-   - Coclass UUID
+1. Generate a unique COM identity immediately after creating a repository from
+   this template:
 
-2. Keep GUID constants in src/lib.rs in sync:
-   - IID_IWINMERGESCRIPT
-   - CLSID_WINMERGESCRIPT
+```powershell
+.\tools\New-PluginIdentity.ps1
+```
 
-3. Update plugin metadata methods in src/lib.rs:
+This replaces the interface IID, type-library LIBID, and coclass CLSID in
+`WinMergePlugin.idl`. Commit the result: these identifiers must remain stable
+for the lifetime of that plugin. Rust GUID constants are generated from the IDL
+at build time, so there is no second copy to update manually.
+
+The CLSID and LIBID must be unique for every derived plugin. An IID may be
+shared only when multiple plugins intentionally implement one separately owned,
+versioned interface contract. This template owns its interface in the plugin
+IDL, so the identity script generates a new IID by default.
+
+2. Update plugin metadata methods in src/lib.rs:
    - wm_get_plugin_event
    - wm_get_plugin_description
    - wm_get_plugin_file_filters
    - wm_get_plugin_is_automatic
    - wm_get_plugin_extended_properties
 
-4. Implement your logic in:
-   - wm_unpack_file
-   - wm_pack_file (optional)
+3. Implement testable transformation logic in `src/plugin.rs`. Keep
+   `wm_unpack_file` and `wm_pack_file` as thin COM/file-I/O adapters.
+
+4. Update the package name, description, DLL names, and release artifact names
+   in `Cargo.toml` and `.github/workflows/build-x64.yml`.
 
 ## Release automation
 

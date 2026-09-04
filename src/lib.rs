@@ -1,10 +1,14 @@
 #![allow(non_snake_case)]
 
+mod plugin;
+
 use std::ffi::c_void;
 use std::fs;
+use std::io::{self, BufReader, BufWriter};
+use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use windows::core::{BSTR, GUID, HRESULT, Interface, PCWSTR};
+use windows::core::{BSTR, GUID, HRESULT, Interface, PCWSTR, VARIANT};
 use windows::Win32::Foundation::{
     BOOL, CLASS_E_NOAGGREGATION, E_FAIL, E_NOINTERFACE, E_POINTER, S_FALSE, S_OK, VARIANT_FALSE,
     VARIANT_TRUE,
@@ -18,10 +22,8 @@ use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
 use windows::Win32::System::Ole::{LoadTypeLibEx, REGKIND_NONE};
-use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
-const IID_IWINMERGESCRIPT: GUID = GUID::from_u128(0x8a36d9e1_0c6b_4b90_8e17_00a7d6f34911);
-const CLSID_WINMERGESCRIPT: GUID = GUID::from_u128(0xbf01a9da_43ef_4d89_bc4d_bd6a9ec1b205);
+include!(concat!(env!("OUT_DIR"), "/com_ids.rs"));
 
 static GLOBAL_OBJECTS: AtomicU32 = AtomicU32::new(0);
 
@@ -51,7 +53,7 @@ struct IWinMergeScript_Vtbl {
 }
 
 unsafe extern "system" fn wm_query_interface(this: *mut c_void, riid: *const GUID, ppv: *mut *mut c_void) -> HRESULT {
-    if ppv.is_null() {
+    if riid.is_null() || ppv.is_null() {
         return E_POINTER;
     }
     *ppv = std::ptr::null_mut();
@@ -121,17 +123,31 @@ unsafe extern "system" fn wm_get_ids_of_names(
 }
 
 unsafe extern "system" fn wm_invoke(
-    _this: *mut c_void,
-    _dispid_member: i32,
+    this: *mut c_void,
+    dispid_member: i32,
     _riid: *const GUID,
     _lcid: u32,
-    _wflags: DISPATCH_FLAGS,
-    _pdispparams: *const DISPPARAMS,
-    _pvar_result: *mut std::mem::MaybeUninit<windows::core::VARIANT>,
-    _pexcepinfo: *mut EXCEPINFO,
-    _pu_arg_err: *mut u32,
+    wflags: DISPATCH_FLAGS,
+    pdispparams: *const DISPPARAMS,
+    pvar_result: *mut MaybeUninit<VARIANT>,
+    pexcepinfo: *mut EXCEPINFO,
+    pu_arg_err: *mut u32,
 ) -> HRESULT {
-    E_FAIL
+    match ensure_type_info() {
+        Ok(type_info) => match type_info.Invoke(
+            this,
+            dispid_member,
+            wflags,
+            pdispparams as *mut DISPPARAMS,
+            pvar_result.cast::<VARIANT>(),
+            pexcepinfo,
+            pu_arg_err,
+        ) {
+            Ok(_) => S_OK,
+            Err(error) => error.code(),
+        },
+        Err(error) => error,
+    }
 }
 
 unsafe extern "system" fn wm_get_plugin_event(_this: *mut c_void, pval: *mut BSTR) -> HRESULT {
@@ -186,9 +202,7 @@ unsafe extern "system" fn wm_unpack_file(
         *p_subcode = 0;
     }
 
-    let src = file_src.to_string();
-    let dst = file_dst.to_string();
-    let success = fs::copy(src, dst).is_ok();
+    let success = unpack_file(&file_src.to_string(), &file_dst.to_string()).is_ok();
 
     if !pb_changed.is_null() {
         *pb_changed = if success { VARIANT_TRUE.0 } else { VARIANT_FALSE.0 };
@@ -247,7 +261,7 @@ static WINMERGE_VTBL: IWinMergeScript_Vtbl = IWinMergeScript_Vtbl {
 };
 
 unsafe extern "system" fn cf_query_interface(this: *mut c_void, riid: *const GUID, ppv: *mut *mut c_void) -> HRESULT {
-    if ppv.is_null() {
+    if riid.is_null() || ppv.is_null() {
         return E_POINTER;
     }
     *ppv = std::ptr::null_mut();
@@ -300,7 +314,9 @@ unsafe extern "system" fn cf_create_instance(
     GLOBAL_OBJECTS.fetch_add(1, Ordering::Release);
 
     let ptr = Box::into_raw(obj) as *mut c_void;
-    wm_query_interface(ptr, riid, ppv)
+    let result = wm_query_interface(ptr, riid, ppv);
+    wm_release(ptr);
+    result
 }
 
 unsafe extern "system" fn cf_lock_server(_this: *mut c_void, _f_lock: BOOL) -> HRESULT {
@@ -347,27 +363,37 @@ unsafe fn load_type_info() -> Result<ITypeInfo, HRESULT> {
     Ok(typeinfo)
 }
 
+fn unpack_file(src: &str, dst: &str) -> io::Result<()> {
+    let input = BufReader::new(fs::File::open(src)?);
+    let output = BufWriter::new(fs::File::create(dst)?);
+    plugin::unpack(input, output)
+}
+
+/// # Safety
+///
+/// `rclsid` and `riid` must point to valid `GUID` values. When non-null, `ppv`
+/// must point to writable memory for one interface pointer.
 #[no_mangle]
-pub extern "system" fn DllGetClassObject(rclsid: *const GUID, riid: *const GUID, ppv: *mut *mut c_void) -> HRESULT {
-    unsafe {
-        if ppv.is_null() {
-            return E_POINTER;
-        }
-        *ppv = std::ptr::null_mut();
-
-        if *rclsid != CLSID_WINMERGESCRIPT {
-            return E_NOINTERFACE;
-        }
-
-        let factory = Box::new(ClassFactory {
-            vtbl: &CLASS_FACTORY_VTBL,
-            ref_count: AtomicU32::new(1),
-        });
-        GLOBAL_OBJECTS.fetch_add(1, Ordering::Release);
-
-        let ptr = Box::into_raw(factory) as *mut c_void;
-        cf_query_interface(ptr, riid, ppv)
+pub unsafe extern "system" fn DllGetClassObject(rclsid: *const GUID, riid: *const GUID, ppv: *mut *mut c_void) -> HRESULT {
+    if rclsid.is_null() || riid.is_null() || ppv.is_null() {
+        return E_POINTER;
     }
+    *ppv = std::ptr::null_mut();
+
+    if *rclsid != CLSID_WINMERGESCRIPT {
+        return E_NOINTERFACE;
+    }
+
+    let factory = Box::new(ClassFactory {
+        vtbl: &CLASS_FACTORY_VTBL,
+        ref_count: AtomicU32::new(1),
+    });
+    GLOBAL_OBJECTS.fetch_add(1, Ordering::Release);
+
+    let ptr = Box::into_raw(factory) as *mut c_void;
+    let result = cf_query_interface(ptr, riid, ppv);
+    cf_release(ptr);
+    result
 }
 
 #[no_mangle]
@@ -381,9 +407,42 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 
 #[no_mangle]
 pub extern "system" fn DllMain(_hinst: *mut c_void, _reason: u32, _reserved: *mut c_void) -> i32 {
-    if _reason == DLL_PROCESS_ATTACH {
-        1
-    } else {
-        1
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn class_factory_and_plugin_are_released() {
+        unsafe {
+            let mut factory = std::ptr::null_mut();
+            assert_eq!(
+                DllGetClassObject(
+                    &CLSID_WINMERGESCRIPT,
+                    &IClassFactory::IID,
+                    &mut factory,
+                ),
+                S_OK
+            );
+            assert_eq!(GLOBAL_OBJECTS.load(Ordering::Acquire), 1);
+
+            let mut plugin = std::ptr::null_mut();
+            assert_eq!(
+                cf_create_instance(
+                    factory,
+                    std::ptr::null_mut(),
+                    &IID_IWINMERGESCRIPT,
+                    &mut plugin,
+                ),
+                S_OK
+            );
+            assert_eq!(GLOBAL_OBJECTS.load(Ordering::Acquire), 2);
+
+            assert_eq!(wm_release(plugin), 0);
+            assert_eq!(cf_release(factory), 0);
+            assert_eq!(DllCanUnloadNow(), S_OK);
+        }
     }
 }
